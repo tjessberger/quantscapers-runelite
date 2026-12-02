@@ -332,10 +332,7 @@ public class ItemCardBox extends JPanel {
         t.start();
     }
 
-    // Half the shared card text budget, minus the grid gap - the price label below
-    // wraps onto a second line at this width instead of overflowing on a bold
-    // 9-10 digit price, which is what side-by-side columns used to do before the
-    // list container was pinned to the real viewport width.
+    // Half the shared card text budget, minus the grid gap.
     private static final int PRICE_WELL_WIDTH_PX = (UiConstants.CARD_TEXT_WIDTH_PX - 6) / 2;
 
     private JPanel priceRows() {
@@ -361,12 +358,7 @@ public class ItemCardBox extends JPanel {
         well.setAlignmentX(LEFT_ALIGNMENT);
 
         well.add(smallLabel(label, QSColors.SLATE_400));
-        JLabel priceLabel = new JLabel("<html><body style='width:" + PRICE_WELL_WIDTH_PX + "px'>"
-            + escape(GpFormat.withCommas(price)) + "</body></html>");
-        priceLabel.setFont(FontManager.getRunescapeBoldFont());
-        priceLabel.setForeground(color);
-        priceLabel.setAlignmentX(LEFT_ALIGNMENT);
-        well.add(priceLabel);
+        well.add(priceLabel(label, price, color));
 
         long natRune = item.getHighalch() - item.getLow() - item.getAlchMarginPer();
         well.add(smallLabel("nat rune −" + GpFormat.withCommas(natRune), QSColors.SLATE_500));
@@ -381,12 +373,7 @@ public class ItemCardBox extends JPanel {
         well.setAlignmentX(LEFT_ALIGNMENT);
 
         well.add(smallLabel(label, QSColors.SLATE_400));
-        JLabel priceLabel = new JLabel("<html><body style='width:" + PRICE_WELL_WIDTH_PX + "px'>"
-            + escape(GpFormat.withCommas(price)) + "</body></html>");
-        priceLabel.setFont(FontManager.getRunescapeBoldFont());
-        priceLabel.setForeground(color);
-        priceLabel.setAlignmentX(LEFT_ALIGNMENT);
-        well.add(priceLabel);
+        well.add(priceLabel(label, price, color));
 
         AgeLabel age = new AgeLabel(" ago");
         age.setUnixSec(timeSec);
@@ -402,6 +389,18 @@ public class ItemCardBox extends JPanel {
             well.add(smallLabel("tax −" + GpFormat.withCommas(item.getTax()), QSColors.SLATE_500));
         }
         return well;
+    }
+
+    private static JLabel priceLabel(String label, long price, Color color) {
+        String exact = GpFormat.withCommas(price);
+        JLabel value = smallLabel(exact, color);
+        value.setFont(FontManager.getRunescapeBoldFont());
+        if (value.getFontMetrics(value.getFont()).stringWidth(exact) > PRICE_WELL_WIDTH_PX) {
+            value.setText(GpFormat.format(price));
+        }
+        value.setToolTipText(exact + " GP");
+        value.getAccessibleContext().setAccessibleName(label + " " + exact + " GP");
+        return value;
     }
 
     private JLabel metaLine() {

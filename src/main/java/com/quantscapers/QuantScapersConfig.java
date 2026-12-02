@@ -178,8 +178,8 @@ public interface QuantScapersConfig extends Config {
 
     @ConfigItem(
         keyName = "enableNotifications",
-        name = "Enable notifications",
-        description = "Toggle notifications for new profitable items.",
+        name = "Enable opportunity alerts",
+        description = "Notify for new profitable flips or alchs. Set price alerts directly in Watchlist.",
         position = 7
     )
     default boolean enableNotifications() { return false; }
@@ -187,7 +187,7 @@ public interface QuantScapersConfig extends Config {
     @ConfigItem(
         keyName = "notificationMode",
         name = "Notification mode",
-        description = "Choose how you want to be notified.",
+        description = "Choose how to receive opportunity and Watchlist price alerts.",
         position = 8
     )
     default NotificationMode notificationMode() { return NotificationMode.TRAY; }
@@ -215,6 +215,25 @@ public interface QuantScapersConfig extends Config {
         position = 11
     )
     default NotificationViewMode notificationViewMode() { return NotificationViewMode.BOTH; }
+
+    @ConfigItem(
+        keyName = "enableHeatmapData",
+        name = "Enable Heatmap data",
+        description = "Downloads public gear price snapshots from quantscapers.com when you open Heatmap. "
+            + "No RuneScape account, player, Grand Exchange offer, or telemetry data is sent.",
+        warning = "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers",
+        position = 12
+    )
+    default boolean enableHeatmapData() { return false; }
+
+    @ConfigItem(
+        keyName = "enableMarketResearchData",
+        name = "Enable Market Intelligence data",
+        description = "Loads This Week and Sector Rotation from api.quantscapers.com when opened.",
+        warning = "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers",
+        position = 13
+    )
+    default boolean enableMarketResearchData() { return false; }
 
     @ConfigItem(
         keyName = "auditCacheJson",

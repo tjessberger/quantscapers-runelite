@@ -5,6 +5,7 @@ import com.quantscapers.QuantScapersPlugin;
 import com.quantscapers.api.PriceQuote;
 import com.quantscapers.engine.AnalyzedItem;
 import com.quantscapers.engine.Constants;
+import com.quantscapers.engine.PriceTarget;
 import com.quantscapers.engine.AuditResult;
 import com.quantscapers.engine.TrackedTrade;
 import com.quantscapers.ui.util.GpFormat;
@@ -21,8 +22,11 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
+import javax.swing.JTextField;
 import net.runelite.client.ui.FontManager;
 
 /**
@@ -73,6 +77,8 @@ public class VaultBox extends JPanel {
         add(header(vault.size()));
 
         if (!collapsed) {
+            add(Box.createVerticalStrut(6));
+            add(HeatmapBox.label("Price alerts check fresh quotes while QuantScapers is open.", QSColors.SLATE_400));
             add(Box.createVerticalStrut(6));
             for (TrackedTrade t : vault) {
                 add(row(t, live.get(t.getId()), audits.get(t.getId()), analyzed.get(t.getId())));
@@ -152,21 +158,22 @@ public class VaultBox extends JPanel {
         content.add(titleRow);
         content.add(Box.createVerticalStrut(6));
 
-        long marginThen = t.getSnapSell() - t.getSnapBuy() - t.getSnapTax();
-
-        content.add(priceBlock("THEN", t.getSnapBuy(), t.getSnapSell()));
+        content.add(targetBlock(t, live));
+        content.add(Box.createVerticalStrut(6));
+        content.add(priceBlock("THEN", t.getSnapSell(), t.getSnapBuy()));
         content.add(Box.createVerticalStrut(4));
-        if (live != null && live.getHigh() != null && live.getLow() != null) {
-            content.add(priceBlock("NOW", live.getLow(), live.getHigh()));
-
-            long marginNow = live.getHigh() - live.getLow() - Constants.geTax(live.getHigh());
-            long delta = marginNow - marginThen;
-            content.add(Box.createVerticalStrut(6));
-            content.add(fullWidthLabel(
-                (delta >= 0 ? "▲ +" : "▼ ") + GpFormat.format(delta) + " margin change",
-                delta >= 0 ? QSColors.EMERALD_400 : QSColors.RED_400, true));
-        } else {
+        if (live == null) {
             content.add(fullWidthLabel("NOW · no live data", QSColors.SLATE_500, false));
+        } else {
+            content.add(priceBlock("NOW", live.getHigh(), live.getLow()));
+            if (t.getSnapBuy() > 0 && t.getSnapSell() > 0 && live.getHigh() != null && live.getLow() != null) {
+                long marginThen = t.getSnapSell() - t.getSnapBuy() - t.getSnapTax();
+                long delta = live.getHigh() - live.getLow() - Constants.geTax(live.getHigh()) - marginThen;
+                content.add(Box.createVerticalStrut(6));
+                content.add(fullWidthLabel(
+                    (delta >= 0 ? "▲ +" : "▼ ") + GpFormat.format(delta) + " margin change",
+                    delta >= 0 ? QSColors.EMERALD_400 : QSColors.RED_400, true));
+            }
         }
 
         content.add(Box.createVerticalStrut(6));
@@ -180,6 +187,58 @@ public class VaultBox extends JPanel {
         }
 
         return content;
+    }
+
+    private JPanel targetBlock(TrackedTrade trade, PriceQuote quote) {
+        JPanel block = new StretchPanel(null);
+        block.setLayout(new BoxLayout(block, BoxLayout.Y_AXIS));
+        block.setOpaque(false);
+        block.setAlignmentX(LEFT_ALIGNMENT);
+        PriceTarget target = trade.getTarget();
+        if (target != null) {
+            block.add(HeatmapBox.label(target.getSide() + " " + GpFormat.withCommas(target.getGp()) + " GP", QSColors.VIOLET_400));
+            if (target.hasFreshQuote(quote, System.currentTimeMillis())) {
+                long price = target.price(quote);
+                String status = target.meets(price) ? "Target met" : GpFormat.format(Math.abs(price - target.getGp())) + " GP away";
+                block.add(HeatmapBox.label(status + " · " + GpFormat.format(price) + " GP quote",
+                    target.meets(price) ? QSColors.EMERALD_400 : QSColors.SLATE_400));
+            } else {
+                block.add(HeatmapBox.label("Waiting for a fresh price", QSColors.SLATE_400));
+            }
+        }
+        JPanel actions = new JPanel(new java.awt.FlowLayout(java.awt.FlowLayout.LEFT, 4, 0));
+        actions.setOpaque(false);
+        actions.setAlignmentX(LEFT_ALIGNMENT);
+        actions.add(HeatmapBox.button(target == null ? "Set price target" : "Edit target", () -> editTarget(trade)));
+        if (target != null) {
+            actions.add(HeatmapBox.button("Clear", () -> plugin.setPriceTarget(trade.getId(), null)));
+        }
+        block.add(actions);
+        return block;
+    }
+
+    private void editTarget(TrackedTrade trade) {
+        PriceTarget current = trade.getTarget();
+        JComboBox<PriceTarget.Side> side = new JComboBox<>(PriceTarget.Side.values());
+        side.getAccessibleContext().setAccessibleName("Alert direction");
+        JTextField gp = new JTextField(current == null ? "" : GpFormat.withCommas(current.getGp()), 14);
+        if (current != null) side.setSelectedItem(current.getSide());
+        JLabel amount = new JLabel("Target price (GP)");
+        amount.setLabelFor(gp);
+        Object[] fields = {side, amount, gp, "Uses the latest instant buy or instant sell price."};
+        while (JOptionPane.showConfirmDialog(this, fields, "Price target for " + trade.getName(),
+            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            try {
+                String input = gp.getText().strip();
+                if (!input.matches("[0-9]+|[0-9]{1,3}(,[0-9]{3})+")) throw new NumberFormatException();
+                long price = Long.parseLong(input.replace(",", ""));
+                if (price <= 0) throw new NumberFormatException();
+                plugin.setPriceTarget(trade.getId(), new PriceTarget((PriceTarget.Side) side.getSelectedItem(), price, null, 0));
+                return;
+            } catch (NumberFormatException e) {
+                JOptionPane.showMessageDialog(this, "Enter a positive whole GP amount.");
+            }
+        }
     }
 
     /** Uses the exact same user-clicked, capped audit flow as Scanner and Top Picks. */
@@ -205,7 +264,7 @@ public class VaultBox extends JPanel {
      * squeezed into a half column, same reasoning as ItemCardBox's stacked price
      * wells: a bold 9-10 digit price (common on expensive gear) needs the room.
      */
-    private JPanel priceBlock(String label, long buy, long sell) {
+    private JPanel priceBlock(String label, Long instantBuy, Long instantSell) {
         JPanel block = new JPanel();
         block.setLayout(new BoxLayout(block, BoxLayout.Y_AXIS));
         block.setOpaque(false);
@@ -216,9 +275,13 @@ public class VaultBox extends JPanel {
         tag.setForeground(QSColors.SLATE_500);
         tag.setAlignmentX(LEFT_ALIGNMENT);
         block.add(tag);
-        block.add(fullWidthLabel("Buy " + GpFormat.withCommas(buy), QSColors.EMERALD_400, true));
-        block.add(fullWidthLabel("Sell " + GpFormat.withCommas(sell), QSColors.RED_400, true));
+        block.add(fullWidthLabel("Instant buy " + priceText(instantBuy), QSColors.EMERALD_400, true));
+        block.add(fullWidthLabel("Instant sell " + priceText(instantSell), QSColors.RED_400, true));
         return block;
+    }
+
+    private static String priceText(Long price) {
+        return price == null || price <= 0 ? "—" : GpFormat.withCommas(price);
     }
 
     private static String agoText(long trackedAtMs) {

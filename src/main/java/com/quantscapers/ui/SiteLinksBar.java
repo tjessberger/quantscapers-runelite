@@ -1,6 +1,7 @@
 package com.quantscapers.ui;
 
 import com.quantscapers.QSColors;
+import com.quantscapers.api.HeatmapClient;
 import java.awt.BorderLayout;
 import java.awt.Cursor;
 import java.awt.Dimension;
@@ -41,7 +42,7 @@ public class SiteLinksBar extends JPanel {
         menu.add(menuItem("Market Overview", SITE + "/market"));
         menu.add(menuItem("Full Item Table", SITE + "/market/table"));
         menu.add(menuItem("Gear Indices", SITE + "/market/indices"));
-        menu.add(menuItem("Raids 4 Watchlist", SITE + "/market/raids-4-items-to-watch"));
+        menu.add(menuItem("Market Heatmap", HeatmapClient.PAGE));
         return menu;
     }
 

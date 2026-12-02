@@ -20,4 +20,5 @@ public class TrackedTrade {
     int snapTax;
     long trackedAtMs;
     long lastSeenHealthyMs; // persisted dead-quote grace state; advanced only by real fetches
+    PriceTarget target;
 }

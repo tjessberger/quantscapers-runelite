@@ -23,7 +23,7 @@ public class HeaderBar extends JPanel {
         title.setFont(FontManager.getRunescapeBoldFont());
         title.setForeground(QSColors.AMBER_500);
 
-        JLabel subtitle = new JLabel("MARKET INTELLIGENCE");
+        JLabel subtitle = new JLabel("Flip smarter. Pay nothing.");
         subtitle.setFont(FontManager.getRunescapeSmallFont());
         subtitle.setForeground(QSColors.SLATE_500);
 

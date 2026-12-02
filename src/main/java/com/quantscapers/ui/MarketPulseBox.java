@@ -17,6 +17,7 @@ import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JComboBox;
+import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.border.LineBorder;
@@ -32,6 +33,7 @@ public class MarketPulseBox extends JPanel {
     private final JComboBox<PriceOption> priceFilter = new JComboBox<>(PriceOption.values());
     private final JComboBox<MoveOption> moveFilter = new JComboBox<>(MoveOption.values());
     private final JPanel filterBar = new JPanel(new GridLayout(1, 3, 3, 0));
+    private final JPanel details = new JPanel();
     private List<AnalyzedItem> lastMarket = Collections.emptyList();
 
     public MarketPulseBox() {
@@ -44,6 +46,9 @@ public class MarketPulseBox extends JPanel {
         setOpaque(false);
         setAlignmentX(LEFT_ALIGNMENT);
         setVisible(false);
+        details.setLayout(new BoxLayout(details, BoxLayout.Y_AXIS));
+        details.setOpaque(false);
+        details.setAlignmentX(LEFT_ALIGNMENT);
         configureFilter(volumeFilter, v -> v.label, "Minimum estimated daily trades");
         configureFilter(priceFilter, v -> v.label, "Minimum current item value");
         configureFilter(moveFilter, v -> v.label, "Minimum 24h movement for directional signals");
@@ -58,14 +63,19 @@ public class MarketPulseBox extends JPanel {
         filterBar.add(filterField("24h change", moveFilter));
     }
 
+    JPanel detailsPanel() {
+        return details;
+    }
+
     public void update(List<AnalyzedItem> market) {
         lastMarket = market == null ? Collections.emptyList() : market;
         removeAll();
-        Briefing briefing = MarketIntelligence.summarize(lastMarket, selectedParameters());
+        details.removeAll();
         if (lastMarket.isEmpty()) {
             setVisible(false);
             return;
         }
+        Briefing briefing = MarketIntelligence.summarize(lastMarket, selectedParameters());
 
         JLabel title = new JLabel("MARKET INTELLIGENCE");
         title.setFont(FontManager.getRunescapeBoldFont());
@@ -73,8 +83,8 @@ public class MarketPulseBox extends JPanel {
         title.setAlignmentX(LEFT_ALIGNMENT);
         add(title);
         add(Box.createVerticalStrut(2));
-        add(filterBar);
-        add(Box.createVerticalStrut(4));
+        details.add(filterBar);
+        details.add(Box.createVerticalStrut(4));
 
         if (briefing.getLiquidItems() == 0) {
             JLabel empty = new JLabel("No items match these thresholds.");
@@ -82,15 +92,22 @@ public class MarketPulseBox extends JPanel {
             empty.setForeground(QSColors.SLATE_400);
             empty.setAlignmentX(LEFT_ALIGNMENT);
             add(empty);
+            JLabel detailEmpty = new JLabel(empty.getText());
+            detailEmpty.setFont(empty.getFont());
+            detailEmpty.setForeground(empty.getForeground());
+            detailEmpty.setAlignmentX(LEFT_ALIGNMENT);
+            details.add(detailEmpty);
             add(Box.createVerticalStrut(6));
             setVisible(true);
+            details.revalidate();
+            details.repaint();
             revalidate();
             repaint();
             return;
         }
 
-        JLabel summary = new JLabel(briefing.getSummary());
-        summary.setFont(FontManager.getRunescapeSmallFont());
+        JLabel summary = new JLabel(briefing.getRegime());
+        summary.setFont(FontManager.getRunescapeBoldFont());
         summary.setForeground(colorForRegime(briefing.getRegime()));
         summary.setAlignmentX(LEFT_ALIGNMENT);
         add(summary);
@@ -99,10 +116,11 @@ public class MarketPulseBox extends JPanel {
         JPanel stats = new JPanel(new GridLayout(1, 4, 3, 0));
         stats.setOpaque(false);
         stats.setAlignmentX(LEFT_ALIGNMENT);
-        stats.add(statWell(String.valueOf(briefing.getLiquidItems()), "Liquid"));
-        stats.add(statWell(String.valueOf(briefing.getRisingItems()), "Rising"));
-        stats.add(statWell(String.valueOf(briefing.getFallingItems()), "Falling"));
-        stats.add(statWell(String.valueOf(briefing.getLiquidItems() - briefing.getStaleItems()), "Fresh"));
+        stats.setToolTipText("Rising and falling compare fresh quotes with their 24-hour average.");
+        stats.add(statWell(briefing.getRisingItems(), "Rising", QSColors.EMERALD_400));
+        stats.add(statWell(briefing.getFallingItems(), "Falling", QSColors.RED_400));
+        stats.add(statWell(briefing.getLiquidItems() - briefing.getStaleItems(), "Fresh", QSColors.SLATE_200));
+        stats.add(statWell(briefing.getStaleItems(), "Stale", QSColors.AMBER_400));
         add(stats);
         add(Box.createVerticalStrut(5));
 
@@ -118,9 +136,12 @@ public class MarketPulseBox extends JPanel {
         addSection(box, "HEATING", briefing.getHeating(), QSColors.EMERALD_400);
         addSection(box, "COOLING", briefing.getCooling(), QSColors.RED_400);
         addSection(box, "MOST TRADED", briefing.getMostActive(), QSColors.AMBER_400);
-        add(box);
+        details.add(box);
+        details.add(Box.createVerticalStrut(6));
         add(Box.createVerticalStrut(6));
         setVisible(true);
+        details.revalidate();
+        details.repaint();
         revalidate();
         repaint();
     }
@@ -170,6 +191,7 @@ public class MarketPulseBox extends JPanel {
         label.setFont(FontManager.getRunescapeSmallFont());
         label.setForeground(QSColors.SLATE_500);
         label.setAlignmentX(LEFT_ALIGNMENT);
+        label.setLabelFor(combo);
         field.add(label);
         field.add(combo);
         return field;
@@ -188,29 +210,29 @@ public class MarketPulseBox extends JPanel {
             }
             String label = section + " · " + row.getItem().getName() + "  " + metric;
             if (box.getComponentCount() > 0) box.add(Box.createVerticalStrut(3));
-            JLabel line = new JLabel("<html><body style='width:" + UiConstants.CARD_TEXT_WIDTH_PX + "px'>"
+            JButton line = new JButton("<html><body style='width:" + UiConstants.CARD_TEXT_WIDTH_PX + "px'>"
                 + escape(label) + "</body></html>");
             line.setFont(FontManager.getRunescapeSmallFont());
             line.setForeground(tone);
             line.setAlignmentX(LEFT_ALIGNMENT);
             line.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
             line.setToolTipText("Open in Scanner");
-            line.addMouseListener(new java.awt.event.MouseAdapter() {
-                @Override public void mouseClicked(java.awt.event.MouseEvent e) {
-                    onItemSelected.accept(row.getItem());
-                }
-            });
+            line.setContentAreaFilled(false);
+            line.setBorder(BorderFactory.createEmptyBorder(2, 1, 2, 1));
+            line.setHorizontalAlignment(JButton.LEFT);
+            line.getAccessibleContext().setAccessibleName(label);
+            line.addActionListener(e -> onItemSelected.accept(row.getItem()));
             box.add(line);
         }
     }
 
-    private static JPanel statWell(String value, String label) {
+    private static JPanel statWell(int value, String label, Color color) {
         JPanel well = new JPanel();
         well.setLayout(new BoxLayout(well, BoxLayout.Y_AXIS));
         well.setBackground(QSColors.BG);
-        JLabel v = new JLabel(value);
+        JLabel v = new JLabel(Integer.toString(value));
         v.setFont(FontManager.getRunescapeBoldFont());
-        v.setForeground(QSColors.SLATE_200);
+        v.setForeground(color);
         v.setAlignmentX(CENTER_ALIGNMENT);
         JLabel l = new JLabel(label);
         l.setFont(FontManager.getRunescapeSmallFont());

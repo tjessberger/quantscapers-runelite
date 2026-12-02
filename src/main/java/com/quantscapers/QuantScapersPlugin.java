@@ -2,6 +2,8 @@ package com.quantscapers;
 
 import com.google.gson.Gson;
 import com.google.inject.Provides;
+import com.quantscapers.api.HeatmapClient;
+import com.quantscapers.api.MarketResearchClient;
 import com.quantscapers.api.LatestResponse;
 import com.quantscapers.api.MappingItem;
 import com.quantscapers.api.PriceQuote;
@@ -14,7 +16,7 @@ import com.quantscapers.engine.AuditEngine;
 import com.quantscapers.engine.AuditResult;
 import com.quantscapers.engine.Constants;
 import com.quantscapers.engine.MarketAnalyzer;
-import com.quantscapers.engine.RaidsWatchlist;
+import com.quantscapers.engine.PriceTarget;
 import com.quantscapers.engine.SuppressionEngine;
 import com.quantscapers.engine.TrackedTrade;
 import com.quantscapers.engine.VaultPruner;
@@ -62,7 +64,7 @@ import okhttp3.OkHttpClient;
 @Slf4j
 @PluginDescriptor(
     name = "QuantScapers",
-    description = "OSRS Market Intelligence tool with opportunity scanning, item research, price audits, and a local watchlist",
+    description = "Flip smarter. Pay nothing. Live GE prices, tools, indices and alerts, free for every player.",
     tags = {"grand", "exchange", "economy", "market", "intelligence", "alchemy", "prices", "money", "watchlist"}
 )
 public class QuantScapersPlugin extends Plugin {
@@ -124,6 +126,7 @@ public class QuantScapersPlugin extends Plugin {
     // since MarketAnalyzer filters out items with no analyzable quote, but the vault
     // still wants to show "no data" for those rather than losing the row.
     private volatile Map<Integer, PriceQuote> lastLatest = new HashMap<>();
+    private volatile Map<Integer, String> itemNames = Map.of();
     private volatile long lastAnalysisMs = 0;
     // Below this age, any trigger (manual refresh, panel re-open, config event)
     // re-renders from the last analysis instead of refetching from the wiki.
@@ -132,7 +135,7 @@ public class QuantScapersPlugin extends Plugin {
     @Override
     protected void startUp() {
         client = new WikiPricesClient(okHttpClient, gson);
-        panel = new QuantScapersPanel(this, RaidsWatchlist.load(gson));
+        panel = new QuantScapersPanel(this, new HeatmapClient(okHttpClient), new MarketResearchClient(okHttpClient, gson));
         loadPersistedAuditCache();
         loadPersistedVault();
         loadPersistedSuppressed();
@@ -155,7 +158,7 @@ public class QuantScapersPlugin extends Plugin {
             tickFuture.cancel(false);
         }
         clientToolbar.removeNavigation(navButton);
-        panel.shutdown();
+        SwingUtilities.invokeLater(panel::shutdown);
         persistAuditCache();
         persistVault();
         persistSuppressed();
@@ -196,27 +199,54 @@ public class QuantScapersPlugin extends Plugin {
 
     /** Adds the item to the vault with a snapshot of its current buy/sell/tax. No-op past the entry cap. */
     public void toggleTrack(AnalyzedItem item) {
-        if (vault.containsKey(item.getId())) {
-            untrack(item.getId());
+        toggleTrack(item.getId(), item.getName(), item.getLow(), item.getHigh());
+    }
+
+    public void toggleTrack(int id, String name) {
+        PriceQuote quote = lastLatest.get(id);
+        toggleTrack(id, name, quote == null || quote.getLow() == null ? 0 : quote.getLow(),
+            quote == null || quote.getHigh() == null ? 0 : quote.getHigh());
+    }
+
+    private void toggleTrack(int id, String name, long low, long high) {
+        if (vault.containsKey(id)) {
+            untrack(id);
             return;
         }
         if (vault.size() >= Constants.VAULT_MAX_ENTRIES) {
             log.info("QuantScapers: vault full ({} entries) - not tracking item {}",
-                Constants.VAULT_MAX_ENTRIES, item.getId());
+                Constants.VAULT_MAX_ENTRIES, id);
             return;
         }
         long now = System.currentTimeMillis();
-        vault.put(item.getId(), TrackedTrade.builder()
-            .id(item.getId())
-            .name(item.getName())
-            .snapBuy(item.getLow())
-            .snapSell(item.getHigh())
-            .snapTax(item.getTax())
+        vault.put(id, TrackedTrade.builder()
+            .id(id)
+            .name(name)
+            .snapBuy(low)
+            .snapSell(high)
+            .snapTax(Constants.geTax(high))
             .trackedAtMs(now)
             .lastSeenHealthyMs(now)
             .build());
         persistVault();
         renderCurrentState();
+    }
+
+    public Map<Integer, String> getItemNames() {
+        return itemNames;
+    }
+
+    public PriceQuote getLatestQuote(int id) {
+        return lastLatest.get(id);
+    }
+
+    public void setPriceTarget(int id, PriceTarget target) {
+        if (target != null && !target.valid()) return;
+        PriceTarget baseline = target == null ? null : target.observe(lastLatest.get(id), System.currentTimeMillis());
+        if (vault.computeIfPresent(id, (key, trade) -> trade.toBuilder().target(baseline).build()) != null) {
+            persistVault();
+            renderCurrentState();
+        }
     }
 
     public void untrack(int itemId) {
@@ -235,7 +265,7 @@ public class QuantScapersPlugin extends Plugin {
         String next = value == null ? "" : value.trim().toLowerCase(java.util.Locale.ROOT);
         if (!next.equals(searchTerm)) {
             searchTerm = next;
-            renderCurrentState();
+            if (!isWikiDataDisabled()) renderCurrentState();
         }
     }
 
@@ -297,6 +327,14 @@ public class QuantScapersPlugin extends Plugin {
             requestImmediateRefresh();
             return;
         }
+        if ("enableHeatmapData".equals(event.getKey())) {
+            SwingUtilities.invokeLater(panel::refreshHeatmapConsent);
+            return;
+        }
+        if ("enableMarketResearchData".equals(event.getKey())) {
+            SwingUtilities.invokeLater(panel::refreshMarketResearchConsent);
+            return;
+        }
         // Filters changed - re-derive the display list from the last analysis, no refetch needed.
         renderCurrentState();
     }
@@ -336,6 +374,7 @@ public class QuantScapersPlugin extends Plugin {
         }
 
         List<AnalyzedItem> analyzed = fetchMarket(now);
+        if (panel.isShowing() && !isWikiDataDisabled()) checkPriceTargets(System.currentTimeMillis());
         checkNotifications(analyzed);
 
         renderCurrentState();
@@ -365,6 +404,11 @@ public class QuantScapersPlugin extends Plugin {
             now);
         lastAnalyzed = analyzed;
         lastLatest = latest;
+        Map<Integer, String> names = new HashMap<>();
+        for (MappingItem item : mapping) {
+            if (item.getId() > 0 && item.getName() != null && !item.getName().isBlank()) names.put(item.getId(), item.getName());
+        }
+        itemNames = Map.copyOf(names);
         lastAnalysisMs = now;
         pruneVault(latest, now);
         return analyzed;
@@ -381,8 +425,9 @@ public class QuantScapersPlugin extends Plugin {
 
     /** Re-derives top picks and the filtered list from the last analysis and pushes to the panel - no refetch. */
     private void renderCurrentState() {
-        List<AnalyzedItem> topPicks = computeTopPicks(lastAnalyzed);
-        FilterResult result = filterAndSort(lastAnalyzed);
+        List<AnalyzedItem> marketSnapshot = lastAnalyzed;
+        List<AnalyzedItem> topPicks = computeTopPicks(marketSnapshot);
+        FilterResult result = filterAndSort(marketSnapshot);
         int totalMatched = result.items.size();
         List<AnalyzedItem> display = totalMatched > Constants.MAX_CARDS_RENDERED
             ? result.items.subList(0, Constants.MAX_CARDS_RENDERED)
@@ -400,7 +445,7 @@ public class QuantScapersPlugin extends Plugin {
             }
         }
 
-        SwingUtilities.invokeLater(() -> panel.render(display, topPicks, lastAnalyzed, snapshot, vaultSnapshot, vaultLive, latestSnapshot,
+        SwingUtilities.invokeLater(() -> panel.render(display, topPicks, marketSnapshot, snapshot, vaultSnapshot, vaultLive,
             totalMatched, result.suppressedCount, showSuppressed, true));
     }
 
@@ -412,24 +457,44 @@ public class QuantScapersPlugin extends Plugin {
         if (vault.isEmpty()) {
             return;
         }
-        boolean removed = false;
+        AtomicBoolean removed = new AtomicBoolean();
         for (Map.Entry<Integer, TrackedTrade> entry : vault.entrySet()) {
-            TrackedTrade t = entry.getValue();
-            if (VaultPruner.pastHardTtl(t, now)) {
-                vault.remove(entry.getKey());
-                removed = true;
-                continue;
-            }
-            if (VaultPruner.isQuoteHealthy(latest.get(t.getId()), now)) {
-                vault.put(entry.getKey(), t.toBuilder().lastSeenHealthyMs(now).build());
-            } else if (VaultPruner.pastDeadGrace(t, now)) {
-                vault.remove(entry.getKey());
-                removed = true;
-            }
+            vault.computeIfPresent(entry.getKey(), (id, trade) -> {
+                if (trade.getTarget() != null) return trade;
+                boolean healthy = VaultPruner.isQuoteHealthy(latest.get(id), now);
+                if (VaultPruner.pastHardTtl(trade, now) || (!healthy && VaultPruner.pastDeadGrace(trade, now))) {
+                    removed.set(true);
+                    return null;
+                }
+                if (healthy) {
+                    return trade.toBuilder().lastSeenHealthyMs(now).build();
+                }
+                return trade;
+            });
         }
-        if (removed) {
-            persistVault();
+        if (removed.get()) persistVault();
+    }
+
+    private void checkPriceTargets(long now) {
+        List<String> alerts = new ArrayList<>();
+        AtomicBoolean changed = new AtomicBoolean();
+        for (int id : vault.keySet()) {
+            PriceQuote quote = lastLatest.get(id);
+            vault.computeIfPresent(id, (key, trade) -> {
+                PriceTarget target = trade.getTarget();
+                if (target == null) return trade;
+                PriceTarget updated = target.observe(quote, now);
+                if (updated == target) return trade;
+                if (!java.util.Objects.equals(target.getLastMet(), updated.getLastMet())) changed.set(true);
+                if (updated.crossedSince(target)) {
+                    alerts.add(trade.getName() + " reached your " + target.getSide().name().toLowerCase(java.util.Locale.ROOT)
+                        + " target of " + GpFormat.withCommas(target.getGp()) + " GP. Quote " + GpFormat.withCommas(target.price(quote)) + " GP.");
+                }
+                return trade.toBuilder().target(updated).build();
+            });
         }
+        if (changed.get()) persistVault();
+        alerts.forEach(this::deliverNotification);
     }
 
     private List<AnalyzedItem> computeTopPicks(List<AnalyzedItem> analyzed) {
@@ -466,7 +531,7 @@ public class QuantScapersPlugin extends Plugin {
         List<AnalyzedItem> passesUserFilters = new ArrayList<>();
         String activeSearch = searchTerm;
         for (AnalyzedItem it : analyzed) {
-            if (passesFilters(it, activeSearch, maxBuyPrice, minProfit, minROI, fillCap, isAlch)) {
+            if (firstScannerFilter(it, activeSearch, maxBuyPrice, minProfit, minROI, fillCap, isAlch) == null) {
                 passesUserFilters.add(it);
             }
         }
@@ -477,15 +542,31 @@ public class QuantScapersPlugin extends Plugin {
         return result;
     }
 
-    private static boolean passesFilters(AnalyzedItem item, String search, long maxBuyPrice,
-                                         long minProfit, double minROI,
-                                         QuantScapersConfig.FillTimeCap fillCap, boolean isAlch) {
-        if (!search.isEmpty() && !item.getName().toLowerCase(java.util.Locale.ROOT).contains(search)) return false;
-        if (item.getFullLimitCost() > maxBuyPrice) return false;
-        if (!isAlch && !fillCap.isAny() && item.getEft() > fillCap.minutes()) return false;
+    public String scannerExclusion(AnalyzedItem item) {
+        QuantScapersConfig settings = getConfig();
+        String filter = firstScannerFilter(item, searchTerm, settings.maxBuyPrice().value(),
+            settings.minProfit().value(), settings.minROI().value(), settings.maxFillTime(),
+            settings.viewMode() == QuantScapersConfig.ViewMode.ALCH);
+        if (filter != null) return filter;
+        return !showSuppressed && isSuppressed(item.getId(), System.currentTimeMillis())
+            ? "It is temporarily hidden by Scanner." : null;
+    }
+
+    private static String firstScannerFilter(AnalyzedItem item, String search, long maxBuyPrice,
+                                             long minProfit, double minROI,
+                                             QuantScapersConfig.FillTimeCap fillCap, boolean isAlch) {
+        if (!search.isEmpty() && !item.getName().toLowerCase(java.util.Locale.ROOT).contains(search)) {
+            return "It does not match your Scanner search.";
+        }
+        if (item.getFullLimitCost() > maxBuyPrice) return "Full-limit cost exceeds your Scanner budget.";
+        if (!isAlch && !fillCap.isAny() && item.getEft() > fillCap.minutes()) {
+            return "Estimated fill time exceeds your Scanner limit.";
+        }
         double roi = isAlch ? item.getAlchROI() : item.getRoi();
         long profit = isAlch ? item.getAlchProfit() : item.getRealisticProfit();
-        return roi >= minROI && profit >= minProfit;
+        if (!(roi >= minROI)) return "Return falls below your Scanner ROI minimum.";
+        if (profit < minProfit) return "Profit falls below your Scanner minimum.";
+        return null;
     }
 
     private FilterResult applySuppression(List<AnalyzedItem> items, long now) {
@@ -652,10 +733,13 @@ public class QuantScapersPlugin extends Plugin {
             // so time spent with the client closed never counts against that grace window.
             long now = System.currentTimeMillis();
             for (Map.Entry<Integer, TrackedTrade> e : persisted.entrySet()) {
-                if (!VaultPruner.pastHardTtl(e.getValue(), now)) {
+                TrackedTrade trade = e.getValue();
+                if (trade == null) continue;
+                if (trade.getTarget() != null && !trade.getTarget().valid()) trade = trade.toBuilder().target(null).build();
+                if (trade.getTarget() != null || !VaultPruner.pastHardTtl(trade, now)) {
                     // Dead-quote grace is runtime-only: a closed client cannot observe
                     // whether a quote was unhealthy, so restart the grace clock here.
-                    vault.put(e.getKey(), e.getValue().toBuilder().lastSeenHealthyMs(now).build());
+                    vault.put(e.getKey(), trade.toBuilder().lastSeenHealthyMs(now).build());
                 }
             }
         } catch (Exception e) {
@@ -802,7 +886,10 @@ public class QuantScapersPlugin extends Plugin {
                 .append("% ROI)");
         }
 
-        String plainMsg = message.toString();
+        deliverNotification(message.toString());
+    }
+
+    private void deliverNotification(String plainMsg) {
         QuantScapersConfig.NotificationMode mode = config.notificationMode();
 
         if (mode == QuantScapersConfig.NotificationMode.TRAY || mode == QuantScapersConfig.NotificationMode.BOTH) {
